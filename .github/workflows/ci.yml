@@ -1,0 +1,51 @@
+name: CI
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  portable:
+    name: Portable packages (minimum Go version)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: go test -race -shuffle=on ./internal/light ./internal/settings ./internal/i18n ./internal/ini
+
+  windows:
+    name: Windows x64
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+      - name: Check Go formatting
+        shell: pwsh
+        run: |
+          $files = @(gofmt -l cmd internal)
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($files.Count) { $files; throw 'Run gofmt on the files listed above.' }
+      - run: go mod tidy -diff
+      - run: go vet ./...
+      - name: Run tests with the race detector
+        run: go test -race -count=1 -shuffle=on -cover ./...
+        env:
+          CGO_ENABLED: '1'
+      - name: Build the tray application
+        run: ./scripts/build.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: AutoLighter-windows-x64
+          path: |
+            bin/AutoLighter.exe
+            bin/locales/*.ini
+          if-no-files-found: error

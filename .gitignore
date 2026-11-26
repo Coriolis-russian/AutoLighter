@@ -1,0 +1,4 @@
+/bin/
+settings.ini
+*.exe
+/coverage.out

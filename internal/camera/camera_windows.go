@@ -1,4 +1,4 @@
-// Package camera takes short, shared, video-only readings through Windows'
+// Package camera takes short, video-only readings through Windows'
 // camera frame server. A Camera contains identifiers only, never an open stream.
 package camera
 
@@ -11,12 +11,15 @@ import (
 	"unsafe"
 
 	"autolighter/internal/light"
+	"golang.org/x/sys/windows"
 )
 
 const (
-	groupClass    = "Windows.Media.Capture.Frames.MediaFrameSourceGroup"
-	captureClass  = "Windows.Media.Capture.MediaCapture"
-	settingsClass = "Windows.Media.Capture.MediaCaptureInitializationSettings"
+	groupClass       = "Windows.Media.Capture.Frames.MediaFrameSourceGroup"
+	captureClass     = "Windows.Media.Capture.MediaCapture"
+	settingsClass    = "Windows.Media.Capture.MediaCaptureInitializationSettings"
+	exclusiveControl = 0
+	sharedReadOnly   = 1
 )
 
 var (
@@ -25,6 +28,9 @@ var (
 	iidCapture5     = guid("da787c22-3a9b-4720-a71e-97900a316e5a")
 	iidMemoryBuffer = guid("fbc4dd2a-245b-11e4-af98-689423260cf8")
 	iidByteAccess   = guid("5b0d3235-4dba-4d44-865e-8f1d0e4fd04d")
+	kernel32        = windows.NewLazySystemDLL("kernel32.dll")
+	queryCounter    = kernel32.NewProc("QueryPerformanceCounter")
+	queryFrequency  = kernel32.NewProc("QueryPerformanceFrequency")
 )
 
 type Camera struct {
@@ -124,21 +130,82 @@ func Measure(ctx context.Context, cam Camera) (light.Reading, error) {
 
 // MeasureFrame measures a fresh webcam frame even when a paired light sensor is available.
 func MeasureFrame(ctx context.Context, cam Camera) (light.Reading, error) {
-	capture, err := activate(captureClass, nil)
+	watch := watchActivity(cam.deviceID)
+	defer watch.close()
+	shared, err := openSharedStream(ctx, cam)
 	if err != nil {
 		return light.Reading{}, err
 	}
-	defer capture.close()
-	if err := initializeCapture(ctx, capture, cam.ID); err != nil {
-		return light.Reading{}, err
+	defer shared.close()
+	sample := func() (light.Reading, error) { return freshFrame(ctx, shared.reader) }
+	reading, err := verifiedReading(shared.controls, sample)
+	if !Skipped(err) || !watch.waitAlone(ctx) {
+		return reading, err
+	}
+	// ExclusiveControl grants control of the driver, but Windows still permits
+	// other shared readers. Keep monitoring them until rollback finishes.
+	owner, err := openCapture(ctx, cam.ID, exclusiveControl)
+	if err != nil {
+		return verifiedReading(shared.controls, sample)
+	}
+	defer owner.close()
+	controls, err := openControls(owner)
+	if err != nil {
+		return light.Reading{}, errSettings
+	}
+	defer controls.release()
+	return controlledReading(ctx, controls, watch.alone, func() (light.Reading, error) {
+		// Confirm the settings through the session that supplies the pixels.
+		return verifiedReading(shared.controls, sample)
+	})
+}
+
+type cameraStream struct {
+	capture, reader *object
+	controls        deviceControls
+}
+
+func openCapture(ctx context.Context, id string, mode uint32) (*object, error) {
+	capture, err := activate(captureClass, nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := initializeCapture(ctx, capture, id, mode); err != nil {
+		capture.close()
+		return nil, err
+	}
+	return capture, nil
+}
+
+func openSharedStream(ctx context.Context, cam Camera) (*cameraStream, error) {
+	capture, err := openCapture(ctx, cam.ID, sharedReadOnly)
+	if err != nil {
+		return nil, err
 	}
 	reader, err := openReader(ctx, capture, cam.sourceID)
 	if err != nil {
-		return light.Reading{}, err
+		capture.close()
+		return nil, err
 	}
-	defer reader.close()
-	// Give the camera a short warm-up after opening. Black is a valid reading.
-	warmup := time.NewTimer(120 * time.Millisecond)
+	controls, err := openControls(capture)
+	if err != nil {
+		reader.close()
+		capture.close()
+		return nil, errSettings
+	}
+	return &cameraStream{capture, reader, controls}, nil
+}
+
+func (s *cameraStream) close() {
+	s.controls.release()
+	s.reader.close()
+	s.capture.close()
+}
+
+func freshFrame(ctx context.Context, reader *object) (light.Reading, error) {
+	// Wait for the controls to settle, then only accept a frame timestamped
+	// after that point. Delivery time alone includes previously queued frames.
+	warmup := time.NewTimer(150 * time.Millisecond)
 	defer warmup.Stop()
 	select {
 	case <-ctx.Done():
@@ -147,14 +214,26 @@ func MeasureFrame(ctx context.Context, cam Camera) (light.Reading, error) {
 	}
 	tick := time.NewTicker(16 * time.Millisecond)
 	defer tick.Stop()
+	cutoff, ok := frameClock()
+	if !ok {
+		return light.Reading{}, errSettings
+	}
 	for {
 		frame, err := reader.get(8) // TryAcquireLatestFrame
 		if err != nil {
 			return light.Reading{}, err
 		}
 		if frame != nil {
-			defer frame.close()
-			return frameBrightness(frame)
+			stamp, ok := frameTime(frame)
+			if !ok {
+				frame.close()
+				return light.Reading{}, errSettings
+			}
+			if stamp >= cutoff {
+				defer frame.close()
+				return frameBrightness(frame)
+			}
+			frame.close()
 		}
 		select {
 		case <-ctx.Done():
@@ -162,6 +241,32 @@ func MeasureFrame(ctx context.Context, cam Camera) (light.Reading, error) {
 		case <-tick.C:
 		}
 	}
+}
+
+// MediaFrameReference.SystemRelativeTime uses QPC time in 100 ns units.
+func frameClock() (int64, bool) {
+	var counter, frequency int64
+	countOK, _, _ := queryCounter.Call(uintptr(unsafe.Pointer(&counter)))
+	freqOK, _, _ := queryFrequency.Call(uintptr(unsafe.Pointer(&frequency)))
+	if countOK == 0 || freqOK == 0 || frequency <= 0 {
+		return 0, false
+	}
+	const unitsPerSecond = 10_000_000
+	// Divide whole seconds first to avoid overflow on long-running machines.
+	return counter/frequency*unitsPerSecond + counter%frequency*unitsPerSecond/frequency, true
+}
+
+func frameTime(frame *object) (int64, bool) {
+	stamp, err := frame.get(8) // IMediaFrameReference.SystemRelativeTime (IReference<TimeSpan>)
+	if err != nil || stamp == nil {
+		return 0, false
+	}
+	defer stamp.release()
+	var ticks int64
+	if err = stamp.call(6, uintptr(unsafe.Pointer(&ticks))); err != nil {
+		return 0, false
+	}
+	return ticks, true
 }
 
 // messageKey identifies a localizable failure through wrapped WinRT errors.
@@ -274,7 +379,7 @@ func startReader(ctx context.Context, reader *object) error {
 	return nil
 }
 
-func initializeCapture(ctx context.Context, capture *object, id string) error {
+func initializeCapture(ctx context.Context, capture *object, id string, mode uint32) error {
 	factory, err := activate(groupClass, &iidGroups)
 	if err != nil {
 		return err
@@ -309,9 +414,9 @@ func initializeCapture(ctx context.Context, capture *object, id string) error {
 	if err = v5.call(7, uintptr(unsafe.Pointer(group))); err != nil {
 		return err
 	} // SourceGroup
-	if err = v5.call(9, 1); err != nil {
+	if err = v5.call(9, uintptr(mode)); err != nil {
 		return err
-	} // SharedReadOnly
+	} // SharingMode
 	if err = v5.call(11, 1); err != nil {
 		return err
 	} // MemoryPreference.Cpu

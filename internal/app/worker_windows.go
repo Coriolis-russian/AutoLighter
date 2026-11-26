@@ -71,7 +71,7 @@ func cameraWorker(ctx context.Context, jobs <-chan captureJob, results chan<- ca
 				r.reading, r.err = measure(probe, r.selected)
 				cancel()
 			}
-			refresh = r.err != nil || r.selected.ID == ""
+			refresh = (r.err != nil && !camera.Skipped(r.err)) || r.selected.ID == ""
 			select {
 			case results <- r:
 			case <-ctx.Done():

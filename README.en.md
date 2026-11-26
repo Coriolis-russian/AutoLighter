@@ -64,7 +64,13 @@ If you already have a `settings.ini`, the new scale uses your saved `threshold` 
 
 In the background, AutoLighter requests a reading in lux if Windows associates an ambient light sensor with the selected camera. It maps lux to a logarithmic scale from 0 to 100%, with 100,000 lux at the top.
 
-While the menu is open, or if the sensor is unavailable, AutoLighter opens the webcam for shared reading, averages the brightness of one frame in memory and releases the camera. It requests a frame of up to 160 pixels on the longer side when the driver supports resizing. The camera light may turn on during a sample. If Windows blocks access, allow desktop apps to use the camera in Windows privacy settings. [How Windows shares camera frames](https://learn.microsoft.com/en-us/windows/apps/develop/camera/process-media-frames-with-mediaframereader)
+While the menu is open, or if the sensor is unavailable, AutoLighter measures the average brightness of a webcam frame. Auto exposure can hide a change in room lighting. When you turn on a lamp, for example, the picture brightens briefly and the camera dims it again.
+
+When Windows confirms that AutoLighter is the only app streaming from the camera, it saves the current settings. It sets the exposure to 1/64 second and gain to 0, turns off backlight compensation and waits for a fresh frame. It restores the previous settings after the sample, including when a sample is cancelled. If the driver fails to confirm the restore, the tray menu reports the error.
+
+When another app is streaming from the camera, or Windows cannot identify who is using it, AutoLighter only reads the controls. The driver must confirm the 1/64-second exposure, zero gain and disabled backlight compensation before and after the frame. If any setting differs or cannot be read, AutoLighter skips the sample and keeps the current Windows theme. With auto exposure on, the menu shows “Skipped: auto exposure is on”. [How Windows reports camera activity](https://learn.microsoft.com/en-us/windows/win32/api/mfidl/nn-mfidl-imfsensoractivitymonitor)
+
+Frames stay in memory. AutoLighter requests up to 160 pixels on the longer side when the driver supports resizing. The camera light may turn on during a sample. If Windows blocks access, allow desktop apps to use the camera in Windows privacy settings. If your readings change after upgrading from version 0.1, turn on your usual lighting, click the refresh arrows and adjust the threshold.
 
 ## Build
 
@@ -93,7 +99,7 @@ go test ./...
 go vet ./...
 ```
 
-The hardware test takes two consecutive readings and checks that two readers can use the same webcam stream at once.
+To test a webcam, enable auto exposure and close other apps that are streaming from it. The test compares camera settings before and after an idle sample, then opens a video stream in a second process. It checks that AutoLighter skips the auto-exposed frame, the other process continues to receive video, and sampling resumes after that process exits. If you have multiple cameras, set `AUTOLIGHTER_TEST_CAMERA_NAME` to the exact name, for example `Logi C270 HD WebCam`.
 
 ```powershell
 $env:AUTOLIGHTER_TEST_CAMERA = '1'

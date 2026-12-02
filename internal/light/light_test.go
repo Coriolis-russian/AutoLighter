@@ -46,16 +46,17 @@ func TestHysteresisAtEdges(t *testing.T) {
 }
 
 func TestPixelMeanAndSensorScale(t *testing.T) {
-	// Black and white rows, with unrelated bytes in the row padding.
-	pixels := []byte{0, 0, 0, 255, 255, 0, 255, 0, 255, 255, 255, 0}
+	// Black and 60%-gray rows average to 30% of full white. Apply the scale
+	// after averaging so the brighter row contributes its full value.
+	pixels := []byte{0, 0, 0, 255, 255, 0, 255, 0, 153, 153, 153, 0}
 	for _, layout := range [][2]int32{{0, 8}, {8, -8}} {
 		r, err := MeanBGRA(pixels, layout[0], 1, 2, layout[1])
-		if err != nil || r.Percent != 50 {
+		if err != nil || r.Percent != 60 {
 			t.Fatalf("row padding: %+v %v", r, err)
 		}
 	}
 	r, err := MeanBGRA([]byte{0, 0, 255, 0}, 0, 1, 1, 4)
-	if err != nil || math.Abs(r.Percent-21.26) > 1e-8 {
+	if err != nil || math.Abs(r.Percent-42.52) > 1e-8 {
 		t.Fatalf("red luma: %+v %v", r, err)
 	}
 	if _, err := MeanBGRA(pixels, 0, 2, 2, 4); err == nil {
@@ -72,5 +73,24 @@ func TestPixelMeanAndSensorScale(t *testing.T) {
 	}
 	if _, err := FromLux(math.NaN()); err == nil {
 		t.Fatal("accepted invalid sensor report")
+	}
+}
+
+func TestWebcamBrightnessScale(t *testing.T) {
+	for _, tc := range []struct {
+		gray byte
+		want float64
+	}{
+		{0, 0},
+		{120, 94.117647}, // About 47% of full white.
+		{127, 99.607843},
+		{128, 100},
+		{255, 100},
+	} {
+		frame := []byte{tc.gray, tc.gray, tc.gray, 255}
+		r, err := MeanBGRA(frame, 0, 1, 1, 4)
+		if err != nil || r.Source != Frame || math.Abs(r.Percent-tc.want) > 1e-6 {
+			t.Errorf("gray %d: got %+v, %v; want %f%%", tc.gray, r, err, tc.want)
+		}
 	}
 }

@@ -45,7 +45,9 @@ Choose **Use Windows language**, **English** or **Русский** under **Setti
 
 On first launch, AutoLighter creates `settings.ini` beside the executable. It stores the language, camera, sampling interval, mode, threshold and tolerance. The threshold and tolerance apply to all cameras. Translations live in the adjacent `locales` folder. These files use UTF-8 text with one `key=value` per line. Copy the whole folder to move your preferences to another computer. Windows stores the executable path for startup. If you move the app, enable startup from the new location.
 
-If you already have a `settings.ini`, the new scale uses your saved `threshold` and `tolerance` (the buffer width to its left). If the portable INI is missing, AutoLighter imports the old `%LOCALAPPDATA%\AutoLighter\settings.json` once. It keeps the mode, camera and interval. It takes the lowest of the selected camera’s last three bright marks, rounds it to a whole percentage and limits it to 5–100%. With no suitable marks, the starting threshold is 50%.
+AutoLighter reads the threshold (`threshold`) and the width of the buffer to its left (`tolerance`) from `settings.ini`. If you set a webcam threshold of 50% or less in version 0.2.0, double both values to keep switching themes at the same light levels.
+
+If the portable INI is missing, AutoLighter imports the old `%LOCALAPPDATA%\AutoLighter\settings.json` once. It keeps the mode, camera and interval. It takes the lowest of the selected camera’s last three bright marks and converts it to the new scale if it came from a webcam frame. It rounds the result to a whole percentage and limits it to 5–100%. With no suitable marks, the starting threshold is 50%.
 
 <details>
 <summary>Settings menus</summary>
@@ -64,7 +66,9 @@ If you already have a `settings.ini`, the new scale uses your saved `threshold` 
 
 In the background, AutoLighter requests a reading in lux if Windows associates an ambient light sensor with the selected camera. It maps lux to a logarithmic scale from 0 to 100%, with 100,000 lux at the top.
 
-While the menu is open, or if the sensor is unavailable, AutoLighter measures the average brightness of a webcam frame. Auto exposure can hide a change in room lighting. When you turn on a lamp, for example, the picture brightens briefly and the camera dims it again.
+While the menu is open, or if the sensor is unavailable, AutoLighter measures the average brightness of a webcam frame. The scale reaches 100% when the frame is half as bright, on average, as a fully white frame. A frame that read 47% in version 0.2.0 now reads about 94%.
+
+Auto exposure can hide a change in room lighting. When you turn on a lamp, for example, the picture brightens briefly and the camera dims it again.
 
 When Windows confirms that AutoLighter is the only app streaming from the camera, it saves the current settings. It sets the exposure to 1/64 second and gain to 0, turns off backlight compensation and waits for a fresh frame. It restores the previous settings after the sample, including when a sample is cancelled. If the driver fails to confirm the restore, the tray menu reports the error.
 

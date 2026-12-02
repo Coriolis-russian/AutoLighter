@@ -30,6 +30,12 @@ func FromLux(lux float64) (Reading, error) {
 	return Reading{Sensor, min(100, 100*math.Log1p(lux)/math.Log1p(100000)), lux}, nil
 }
 
+// FramePercent maps mean pixel brightness (0–100, with 100 for white) to the
+// webcam scale. A frame averaging half of full white fills the meter.
+func FramePercent(meanPercent float64) float64 {
+	return min(100, 2*meanPercent)
+}
+
 // MeanBGRA respects the bitmap's row padding and orientation. Integer Rec.709
 // weights sum to 10,000. The alpha channel does not describe illumination.
 func MeanBGRA(data []byte, start, width, height, stride int32) (Reading, error) {
@@ -49,7 +55,10 @@ func MeanBGRA(data []byte, start, width, height, stride int32) (Reading, error) 
 			sum += 722*uint64(row[x]) + 7152*uint64(row[x+1]) + 2126*uint64(row[x+2])
 		}
 	}
-	return Reading{Source: Frame, Percent: float64(sum) / (25500 * float64(width) * float64(height))}, nil
+	const weightedWhite = 255 * 10_000
+	pixels := float64(width) * float64(height)
+	meanPercent := float64(sum) / ((weightedWhite / 100) * pixels)
+	return Reading{Source: Frame, Percent: FramePercent(meanPercent)}, nil
 }
 
 // Band holds the light-theme threshold and the width of the buffer below it.

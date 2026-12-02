@@ -58,7 +58,7 @@ func TestFirstRunImportsLegacyOnlyOnce(t *testing.T) {
 	data := `{"automatic":true,"interval_seconds":60,"camera_id":"CAM","calibration":{"cam":{"frame":[2,80,32.6,101,70]},"other":{"frame":[10]}}}`
 	put(t, legacy, data)
 	cfg, err := Open(path, legacy)
-	if err != nil || cfg.Band != light.NewBand(33, 5) || !cfg.Automatic || cfg.CameraID != "CAM" || cfg.Interval != 60 || cfg.Language != "auto" {
+	if err != nil || cfg.Band != light.NewBand(65, 5) || !cfg.Automatic || cfg.CameraID != "CAM" || cfg.Interval != 60 || cfg.Language != "auto" {
 		t.Fatal(cfg, err)
 	}
 	cfg.Language, cfg.Band = "en", light.NewBand(70, 15)
@@ -77,6 +77,16 @@ func TestFirstRunImportsLegacyOnlyOnce(t *testing.T) {
 	}
 	if contents, _ := os.ReadFile(path); string(contents) != "broken line" {
 		t.Fatal("overwrote invalid INI")
+	}
+}
+
+func TestLegacySensorMarksKeepTheirScale(t *testing.T) {
+	dir := t.TempDir()
+	legacy := filepath.Join(dir, "old.json")
+	put(t, legacy, `{"calibration":{"cam":{"frame":[30],"sensor":[42]}}}`)
+	cfg, err := Open(filepath.Join(dir, "settings.ini"), legacy)
+	if err != nil || cfg.Band != light.NewBand(42, 5) {
+		t.Fatal(cfg, err)
 	}
 }
 

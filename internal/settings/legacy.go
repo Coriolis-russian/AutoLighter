@@ -52,7 +52,11 @@ func importLegacy(path string) (Config, error) {
 			}
 			if len(marks) != 0 {
 				last := marks[max(0, len(marks)-3):]
-				cfg.Band = light.NewBand(int(math.Round(slices.Min(last))), light.MinTolerance)
+				threshold := slices.Min(last)
+				if source == light.Frame {
+					threshold = light.FramePercent(threshold)
+				}
+				cfg.Band = light.NewBand(int(math.Round(threshold)), light.MinTolerance)
 				return cfg, nil
 			}
 		}
